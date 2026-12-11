@@ -1,0 +1,48 @@
+# Keeps this repository at the version npm serves. The source comes out of the published package itself, so what you read here is
+# what `npx @retailerapi/mcp` runs. Every file but this one and the license is written by this job.
+name: follow-npm
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency: follow-npm
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Take the published source when npm has a newer version
+        run: |
+          set -euo pipefail
+          want=$(npm view @retailerapi/mcp version)
+          have=$(node -p "require('./package.json').version")
+          echo "npm serves $want, this repository holds $have"
+          [ "$want" != "$have" ] || exit 0
+          work=$(mktemp -d)
+          (cd "$work" && npm pack --silent "@retailerapi/mcp@$want" && tar xzf ./*.tgz)
+          # A package from before 0.5.5 carries no source: nothing to take.
+          [ -f "$work/package/src/index.ts" ] || { echo "$want carries no source"; exit 0; }
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github ! -name LICENSE -exec rm -rf {} +
+          rm -rf "$work/package/dist"
+          cp -R "$work/package/." .
+          git config user.name RetailerAPI
+          git config user.email support@retailerapi.com
+          git add -A
+          git commit -q -m "$want"
+          git tag "v$want"
+          git push -q origin HEAD:main "v$want"
+      - name: Keep this job switched on (GitHub stops a schedule after 60 days without a change)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/follow-npm.yml/enable"
