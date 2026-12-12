@@ -3,8 +3,9 @@
 name: follow-npm
 
 on:
+  # Twice an hour: GitHub may skip a scheduled run when it is busy.
   schedule:
-    - cron: '23 * * * *'
+    - cron: '17,47 * * * *'
   workflow_dispatch:
 
 permissions:
