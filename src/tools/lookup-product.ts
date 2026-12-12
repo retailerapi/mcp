@@ -17,8 +17,9 @@ interface LookupProductArgs {
 interface SellerContext {
   referral_fee_usd?: number | null;
   wfs_fee_usd?: number | null;
-  /** Walmart cell only: 'estimated_from_other_retailer' when wfs_fee_usd was computed from another
-   *  retailer's listing of the same product; absent = Walmart's own listing. */
+  /** Walmart cell only. No longer sent by the API since December 2026 (a Walmart fee is never estimated
+   *  from another store's weight or size); earlier 'estimated_from_other_retailer'. Kept so an older answer
+   *  still types. */
   wfs_fee_usd_basis?: 'estimated_from_other_retailer';
   /** class: ip_or_trademark | prohibited_product | prohibited_or_special_documentation | null; reason is generic. */
   restricted?: { flag: boolean; class?: string | null; reason: string | null } | null;
@@ -88,6 +89,9 @@ export interface ProductFacts {
   mpn?: string | null;
   model?: string | null;
   in_stock?: boolean | null;
+  /** How `in_stock` was decided, when the API says: 'price_only' = the store showed a buyable price but no stock
+   *  signal, so in_stock is inferred from the price (a Target answer, today). null or absent = read from the page. */
+  in_stock_basis?: 'price_only' | null;
   condition?: string | null;
   description?: string | null;
   msrp?: number | null;
@@ -140,6 +144,8 @@ function pickProductFacts(d: Record<string, unknown>): ProductFacts {
     const v = d[k];
     if (v === null || typeof v === 'boolean') out[k] = v;
   }
+  // Only the documented values ride along: 'price_only' or null (docs: /api/products, in_stock_basis).
+  if (d.in_stock_basis === null || d.in_stock_basis === 'price_only') out.in_stock_basis = d.in_stock_basis;
   const cats = d.categories;
   if (cats === null || (Array.isArray(cats) && cats.every((c) => typeof c === 'string'))) out.categories = cats;
   for (const k of DIMENSION_FACTS) {
@@ -210,6 +216,35 @@ function estimatedFeeFacts(meta: unknown): {
     ...(typeof m.weight_lbs_source === 'string' ? { weight_lbs_source: m.weight_lbs_source } : {}),
     ...(typeof m.dimensions_source === 'string' ? { dimensions_source: m.dimensions_source } : {}),
   };
+}
+
+/** One field of `_meta.alternative_weight_and_dimensions` (retailerapi T7 gap fill C, December 2026). */
+export interface AlternativeSpec {
+  value: unknown;
+  source: string;
+  captured_at: string | null;
+  identity: 'confirmed';
+}
+/** Another store's confirmed weight or size for a field Walmart lacks: the API puts it in `_meta`, which
+ *  this summary otherwise drops, so it is lifted out by name. Only entries the API marked `confirmed`, with
+ *  a store and a value, are carried; anything else is left out. */
+function alternativeSpecsFacts(meta: unknown): { alternative_weight_and_dimensions?: Record<string, AlternativeSpec> } {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return {};
+  const alt = (meta as Record<string, unknown>).alternative_weight_and_dimensions;
+  if (!alt || typeof alt !== 'object' || Array.isArray(alt)) return {};
+  const out: Record<string, AlternativeSpec> = {};
+  for (const [field, raw] of Object.entries(alt as Record<string, unknown>)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const a = raw as Record<string, unknown>;
+    if (a.identity !== 'confirmed' || typeof a.source !== 'string' || a.value == null) continue;
+    out[field] = {
+      value: a.value,
+      source: a.source,
+      captured_at: typeof a.captured_at === 'string' ? a.captured_at : null,
+      identity: 'confirmed',
+    };
+  }
+  return Object.keys(out).length > 0 ? { alternative_weight_and_dimensions: out } : {};
 }
 
 /** The labels of a borrowed price (retailerapi T7, 2026-11-18): when a plain barcode lookup with no
@@ -330,7 +365,7 @@ export interface PriceHistory {
 export const lookupProduct: ToolDefinition = {
   name: 'lookup_product',
   description:
-    'Look up a product by UPC, EAN, ISBN, GTIN, ASIN, Walmart item_id, Best Buy SKU or Best Buy product id, OR any retailer PDP URL. URL submission works on: the 7 vetted retailers with dedicated parsers (Amazon /dp/, Walmart /ip/, Target /p/, Home Depot /p/, Lowe\'s /pd/, Best Buy /product/, eBay /itm/), every Shopify-hosted store globally via the public /products/<handle>.json endpoint, and any other retailer that ships Product JSON-LD or OpenGraph product tags in its initial HTML. Base call (1 token) returns title, brand, image, current price, offers_count (the API\'s offer count) + total_offers (true seller count), identifiers (upc, ean, isbn, gtin, asin, mpn, model), in_stock, condition, description, msrp, categories, weight and dimensions (weight_lbs/dimensions plus the assembled and package values), retailer_links (other retailers carrying this product, URLs only), Bucket-1 facts (sold_tag, estimated_sales, is_best_seller, pack_count, hazmat; Walmart), computed marketplace fees (referral_fee_usd, wfs_fee_usd; Walmart; a WFS fee estimated from another retailer\'s listing of the same product carries wfs_fee_usd_basis = estimated_from_other_retailer plus weight_lbs_source / dimensions_source naming that retailer, so report it as an estimate), a borrowed price (a barcode lookup without retailer whose Walmart record has no price may answer with another store\'s price for the same barcode, read within 30 days: then price_source names that store, price_type says retail or marketplace, and borrowed_price gives source, captured_at, identity and title_similarity; report it as that store\'s price on that date, never as Walmart\'s; a lookup with retailer=<slug> never gets one), and price_stats — real 30/60/90/180-day low/high/average drawn from our daily price archive, each window stamped with days_covered so you can tell how much history is actually behind it. A fact the source does not carry is absent; null means the source holds no value for it. Add include_price_series=true (+10 tokens, Walmart) for the raw day-by-day bars behind those aggregates. Add include_cross_retailer=true (+2 tokens) for the cross_retailer block — per-retailer cells from our cache, plus in-call reads of missing stores when fewer than three hold an answer (each cell\'s read field says which). Add include_seller_context=true (+3 tokens) for live seller-side state (is_restricted, WFS eligibility) on marketplace retailers. To force fresh data for a specific retailer, call with retailer=<slug> and force_refresh=true. Without retailer, force_refresh=true is accepted only for a Walmart item_id or walmart.com product URL, or a product URL from another store; an Amazon /dp/ URL, an ASIN or a barcode needs retailer=<slug>. The flag is passed through as given and the API answers 400 when it cannot tell which retailer to refresh. Marketplace fees are FREE in base call (Keepa parity).',
+    'Look up a product by UPC, EAN, ISBN, GTIN, ASIN, Walmart item_id, Best Buy SKU or Best Buy product id, OR any retailer PDP URL. URL submission works on: the 7 vetted retailers with dedicated parsers (Amazon /dp/, Walmart /ip/, Target /p/, Home Depot /p/, Lowe\'s /pd/, Best Buy /product/, eBay /itm/), every Shopify-hosted store globally via the public /products/<handle>.json endpoint, and any other retailer that ships Product JSON-LD or OpenGraph product tags in its initial HTML. Base call (1 token) returns title, brand, image, current price, offers_count (the API\'s offer count) + total_offers (true seller count), identifiers (upc, ean, isbn, gtin, asin, mpn, model), in_stock, condition, description, msrp, categories, weight and dimensions (weight_lbs/dimensions plus the assembled and package values), retailer_links (other retailers carrying this product, URLs only), Bucket-1 facts (sold_tag, estimated_sales, is_best_seller, pack_count, hazmat; Walmart), computed marketplace fees (referral_fee_usd, wfs_fee_usd; Walmart; computed from Walmart\'s own weight and size only, never another store\'s; the earlier wfs_fee_usd_basis = estimated_from_other_retailer is no longer sent), alternative_weight_and_dimensions (Walmart: for a weight or size Walmart lacks, another store\'s value from a listing our barcode check confirmed is the same product, per field value, source, captured_at and identity = confirmed; report it as that store\'s value, never as Walmart\'s), a borrowed price (a barcode lookup without retailer whose Walmart record has no price may answer with another store\'s price for the same barcode, read within 30 days: then price_source names that store, price_type says retail or marketplace, and borrowed_price gives source, captured_at, identity and title_similarity; report it as that store\'s price on that date, never as Walmart\'s; a lookup with retailer=<slug> never gets one), and price_stats — real 30/60/90/180-day low/high/average drawn from our daily price archive, each window stamped with days_covered so you can tell how much history is actually behind it. A fact the source does not carry is absent; null means the source holds no value for it. Add include_price_series=true (+10 tokens, Walmart) for the raw day-by-day bars behind those aggregates. Add include_cross_retailer=true (+2 tokens) for the cross_retailer block — per-retailer cells from our cache, plus in-call reads of missing stores when fewer than three hold an answer (each cell\'s read field says which). Add include_seller_context=true (+3 tokens) for live seller-side state (is_restricted, WFS eligibility) on marketplace retailers. To force fresh data for a specific retailer, call with retailer=<slug> and force_refresh=true. Without retailer, force_refresh=true is accepted only for a Walmart item_id or walmart.com product URL, or a product URL from another store; an Amazon /dp/ URL, an ASIN or a barcode needs retailer=<slug>. The flag is passed through as given and the API answers 400 when it cannot tell which retailer to refresh. Marketplace fees are FREE in base call (Keepa parity).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -427,6 +462,7 @@ export function summarizeProduct(
   queried_identifier: string;
   asin_match?: AsinMatch;
   identity?: Identity;
+  alternative_weight_and_dimensions?: Record<string, AlternativeSpec>;
   freshness?: Freshness;
   wfs_fee_usd_basis?: 'estimated_from_other_retailer';
   weight_lbs_source?: string;
@@ -524,8 +560,10 @@ export function summarizeProduct(
       d.freshness && typeof d.freshness === 'object' && !Array.isArray(d.freshness)
         ? (d.freshness as Freshness)
         : undefined,
-    // An estimated WFS fee says so here too (T2): the API marks it in `_meta`, which this summary
-    // otherwise drops, so the basis and the lending retailer are lifted out by name, and only then.
+    // Another store's confirmed weight or size for a field Walmart lacks (T7 gap fill C, December 2026).
+    ...alternativeSpecsFacts(d._meta),
+    // The earlier estimated-fee labels (T2). The API no longer sends them on a Walmart answer since
+    // December 2026; still lifted if present, so nothing an older answer carried is dropped.
     ...estimatedFeeFacts(d._meta),
     // A price borrowed from another store (T7) carries that store, its kind and its date here too.
     ...borrowedPriceFacts(d._meta),

@@ -1,6 +1,6 @@
 {
   "name": "@retailerapi/mcp",
-  "version": "0.5.5",
+  "version": "0.5.7",
   "description": "Model Context Protocol server for retailerapi.com — unified product data across major US retailers (Walmart, Amazon, eBay, Target, Best Buy, Lowe's, Home Depot) plus universal URL passthrough for every Shopify store and any retailer that ships Product JSON-LD. Submit a UPC/EAN/ASIN/item_id or any retailer PDP URL. Tools: lookup_product (with Bucket-1 facts + computed marketplace fees + weight/dims merged from the best retailer source) + get_offers (live marketplace sellers) + lookup_products (up to 25 identifiers in one call). Works with Claude Desktop, Claude Code, Cursor.",
   "license": "MIT",
   "author": "retailerapi",
