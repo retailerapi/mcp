@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.retailerapi/mcp",
+  "title": "RetailerAPI",
+  "description": "Product data, prices and live offers across major US retailers by UPC, EAN, ASIN or product URL.",
+  "websiteUrl": "https://retailerapi.com",
+  "repository": {
+    "url": "https://github.com/retailerapi/mcp",
+    "source": "github"
+  },
+  "version": "0.5.8",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@retailerapi/mcp",
+      "version": "0.5.8",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "RETAILERAPI_KEY",
+          "description": "Your RetailerAPI key (rk_live_...), from app.retailerapi.com/app/keys",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
